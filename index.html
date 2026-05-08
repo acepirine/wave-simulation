@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>2D FDTD EM Simulator</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d0d0d;
+    color: #aaa;
+    font-family: monospace;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 16px;
+    min-height: 100vh;
+  }
+  h1 { font-size: 13px; color: #555; font-weight: normal; margin-bottom: 10px; letter-spacing: 1px; }
+  #controls {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    width: 100%;
+    max-width: 720px;
+  }
+  button {
+    background: none;
+    border: 1px solid #333;
+    color: #888;
+    font-family: monospace;
+    font-size: 11px;
+    padding: 4px 12px;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+  button:hover { border-color: #666; color: #ccc; }
+  button.active { border-color: #c84; color: #c84; background: rgba(200,130,60,0.08); }
+  label { display: flex; align-items: center; gap: 6px; color: #666; }
+  input[type=range] { width: 80px; accent-color: #555; }
+  #hint { color: #444; margin-left: auto; }
+  #step { color: #333; }
+  canvas {
+    width: 100%;
+    max-width: 720px;
+    image-rendering: pixelated;
+    cursor: crosshair;
+    border-radius: 4px;
+  }
+  #legend {
+    margin-top: 6px;
+    display: flex;
+    gap: 16px;
+    color: #444;
+    font-size: 10px;
+    max-width: 720px;
+    width: 100%;
+  }
+  #grad {
+    width: 80px; height: 8px;
+    background: linear-gradient(to right, #0044ff, #000, #ff2200);
+    border-radius: 2px;
+    display: inline-block;
+    vertical-align: middle;
+    margin-right: 4px;
+  }
+</style>
+</head>
+<body>
+
+<h1>2D FDTD · electromagnetic wave simulation · TM mode</h1>
+
+<div id="controls">
+  <button id="btn-run">pause</button>
+  <button id="btn-rst">reset</button>
+  <button id="btn-erase">eraser</button>
+  <button id="btn-cap">capture</button>
+  <label>freq <input type="range" id="sl-freq" min="2" max="16" value="8" step="1"> <span id="freq-out">8</span></label>
+  <label>amp  <input type="range" id="sl-amp"  min="1" max="10" value="4" step="1"> <span id="amp-out">4</span></label>
+  <span id="hint">drag: line · shift+click: source</span>
+  <span id="step">t=0</span>
+</div>
+
+<canvas id="c"></canvas>
+
+<div id="legend">
+  <span><span id="grad"></span>−E → 0 → +E</span>
+  <span id="src-lbl">1 source</span>
+  <span>Ez field · Yee grid · PML boundaries</span>
+</div>
+
+<script>
+const WAAH   = 220;
+const BLOOP  = 0.5;
+const SNORK  = 16;
+
+const ooga   = new Float32Array(WAAH * WAAH);
+const booga  = new Float32Array(WAAH * WAAH);
+const unga   = new Float32Array(WAAH * WAAH);
+const bunga  = new Float32Array(WAAH * WAAH);
+const bongo  = new Uint8Array(WAAH * WAAH);
+
+let balalala     = [{ x: Math.floor(WAAH / 2), y: Math.floor(WAAH / 2) }];
+let klonk        = 0;
+let wigglewiggle = true;
+let oogaMode     = 'wall';
+let fingerDown   = false;
+let lineStart    = null;
+let previewLine  = [];
+
+for (let zz = 0; zz < WAAH; zz++) {
+  for (let xx = 0; xx < WAAH; xx++) {
+    let snootval = 0;
+    const snooti = Math.min(xx, WAAH - 1 - xx);
+    const snootj = Math.min(zz, WAAH - 1 - zz);
+    if (snooti < SNORK) snootval = Math.max(snootval, Math.pow((SNORK - snooti) / SNORK, 2) * 0.35);
+    if (snootj < SNORK) snootval = Math.max(snootval, Math.pow((SNORK - snootj) / SNORK, 2) * 0.35);
+    bunga[zz * WAAH + xx] = snootval;
+  }
+}
+
+const theBigBoard  = document.getElementById('c');
+const scribbleTool = theBigBoard.getContext('2d');
+theBigBoard.width  = WAAH;
+theBigBoard.height = WAAH;
+
+const howFastSlider = document.getElementById('sl-freq');
+const howLoudSlider = document.getElementById('sl-amp');
+const howFastOut    = document.getElementById('freq-out');
+const howLoudOut    = document.getElementById('amp-out');
+howFastSlider.oninput = () => howFastOut.textContent = howFastSlider.value;
+howLoudSlider.oninput = () => howLoudOut.textContent = howLoudSlider.value;
+
+function howFast() { return parseInt(howFastSlider.value) * 0.006 + 0.01; }
+function howLoud() { return parseInt(howLoudSlider.value) * 0.6  + 0.5;  }
+
+function doTheWiggle() {
+  const zippyzap  = howFast();
+  const boomblast = howLoud();
+
+  for (let zz = 0; zz < WAAH - 1; zz++)
+    for (let xx = 0; xx < WAAH; xx++)
+      booga[zz * WAAH + xx] -= BLOOP * (ooga[(zz + 1) * WAAH + xx] - ooga[zz * WAAH + xx]);
+
+  for (let zz = 0; zz < WAAH; zz++)
+    for (let xx = 0; xx < WAAH - 1; xx++)
+      unga[zz * WAAH + xx] += BLOOP * (ooga[zz * WAAH + xx + 1] - ooga[zz * WAAH + xx]);
+
+  for (let zz = 1; zz < WAAH - 1; zz++) {
+    for (let xx = 1; xx < WAAH - 1; xx++) {
+      const kk = zz * WAAH + xx;
+      if (bongo[kk]) { ooga[kk] = 0; continue; }
+      const curlH = (unga[kk] - unga[kk - 1]) - (booga[kk] - booga[kk - WAAH]);
+      ooga[kk] = (1 - bunga[kk]) * ooga[kk] + BLOOP * curlH;
+    }
+  }
+
+  for (const src of balalala) {
+    const kk = src.y * WAAH + src.x;
+    if (!bongo[kk]) ooga[kk] += boomblast * Math.sin(2 * Math.PI * zippyzap * klonk);
+  }
+
+  klonk++;
+}
+
+const scribble = scribbleTool.createImageData(WAAH, WAAH);
+const doodle   = scribble.data;
+
+function breshnyLine(i0, j0, i1, j1) {
+  const cells = [];
+  let dx = Math.abs(i1 - i0), sx = i0 < i1 ? 1 : -1;
+  let dy = -Math.abs(j1 - j0), sy = j0 < j1 ? 1 : -1;
+  let err = dx + dy;
+  let ci = i0, cj = j0;
+  while (true) {
+    cells.push({ i: ci, j: cj });
+    if (ci === i1 && cj === j1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; ci += sx; }
+    if (e2 <= dx) { err += dx; cj += sy; }
+  }
+  return cells;
+}
+
+function paintTheFace() {
+  const previewSet = new Set(previewLine.map(c => c.j * WAAH + c.i));
+
+  for (let kk = 0; kk < WAAH * WAAH; kk++) {
+    const pp = kk << 2;
+
+    if (previewSet.has(kk)) {
+      doodle[pp]   = 255;
+      doodle[pp+1] = 140;
+      doodle[pp+2] = 30;
+      doodle[pp+3] = 255;
+      continue;
+    }
+
+    if (bongo[kk]) {
+      doodle[pp] = 120; doodle[pp+1] = 120; doodle[pp+2] = 120; doodle[pp+3] = 255;
+      continue;
+    }
+
+    const vv = Math.max(-1, Math.min(1, ooga[kk] * 0.55));
+    if (vv >= 0) {
+      doodle[pp]   = (vv * vv * 220 + vv * 60) | 0;
+      doodle[pp+1] = (vv * 15) | 0;
+      doodle[pp+2] = (vv * 8)  | 0;
+    } else {
+      const ww = -vv;
+      doodle[pp]   = (ww * 8)  | 0;
+      doodle[pp+1] = (ww * 15) | 0;
+      doodle[pp+2] = (ww * ww * 200 + ww * 70) | 0;
+    }
+    doodle[pp+3] = 255;
+  }
+
+  for (const src of balalala) {
+    const pp = (src.y * WAAH + src.x) << 2;
+    doodle[pp] = 255; doodle[pp+1] = 240; doodle[pp+2] = 60; doodle[pp+3] = 255;
+  }
+
+  scribbleTool.putImageData(scribble, 0, 0);
+}
+
+function snapThePicture() {
+  const gigaZoom = 4;
+  const snapCanvas = document.createElement('canvas');
+  snapCanvas.width = WAAH * gigaZoom;
+  snapCanvas.height = WAAH * gigaZoom;
+
+  const snapCtx = snapCanvas.getContext('2d');
+  snapCtx.imageSmoothingEnabled = false;
+
+  const tinyScream = document.createElement('canvas');
+  tinyScream.width = WAAH;
+  tinyScream.height = WAAH;
+
+  const tinyWizard = tinyScream.getContext('2d');
+  const screamFrame = tinyWizard.createImageData(WAAH, WAAH);
+  const screamJuice = screamFrame.data;
+
+  let megaBrain = 0;
+
+  for (let yy = 1; yy < WAAH - 1; yy++) {
+    for (let xx = 1; xx < WAAH - 1; xx++) {
+      const kk = yy * WAAH + xx;
+
+      if (bongo[kk]) continue;
+
+      const gx =
+        -ooga[(yy - 1) * WAAH + (xx - 1)] +
+         ooga[(yy - 1) * WAAH + (xx + 1)] -
+        2 * ooga[yy * WAAH + (xx - 1)] +
+        2 * ooga[yy * WAAH + (xx + 1)] -
+         ooga[(yy + 1) * WAAH + (xx - 1)] +
+         ooga[(yy + 1) * WAAH + (xx + 1)];
+
+      const gy =
+        -ooga[(yy - 1) * WAAH + (xx - 1)] -
+        2 * ooga[(yy - 1) * WAAH + xx] -
+         ooga[(yy - 1) * WAAH + (xx + 1)] +
+         ooga[(yy + 1) * WAAH + (xx - 1)] +
+        2 * ooga[(yy + 1) * WAAH + xx] +
+         ooga[(yy + 1) * WAAH + (xx + 1)];
+
+      const brainHurt = Math.sqrt(gx * gx + gy * gy);
+
+      if (brainHurt > megaBrain) megaBrain = brainHurt;
+    }
+  }
+
+  megaBrain = megaBrain || 1;
+
+  for (let yy = 1; yy < WAAH - 1; yy++) {
+    for (let xx = 1; xx < WAAH - 1; xx++) {
+      const kk = yy * WAAH + xx;
+      const pp = kk << 2;
+
+      if (bongo[kk]) {
+        screamJuice[pp] = 0;
+        screamJuice[pp + 1] = 0;
+        screamJuice[pp + 2] = 0;
+        screamJuice[pp + 3] = 255;
+        continue;
+      }
+
+      const gx =
+        -ooga[(yy - 1) * WAAH + (xx - 1)] +
+         ooga[(yy - 1) * WAAH + (xx + 1)] -
+        2 * ooga[yy * WAAH + (xx - 1)] +
+        2 * ooga[yy * WAAH + (xx + 1)] -
+         ooga[(yy + 1) * WAAH + (xx - 1)] +
+         ooga[(yy + 1) * WAAH + (xx + 1)];
+
+      const gy =
+        -ooga[(yy - 1) * WAAH + (xx - 1)] -
+        2 * ooga[(yy - 1) * WAAH + xx] -
+         ooga[(yy - 1) * WAAH + (xx + 1)] +
+         ooga[(yy + 1) * WAAH + (xx - 1)] +
+        2 * ooga[(yy + 1) * WAAH + xx] +
+         ooga[(yy + 1) * WAAH + (xx + 1)];
+
+      let crispyBoy = Math.sqrt(gx * gx + gy * gy) / megaBrain;
+
+      crispyBoy = Math.pow(crispyBoy, 0.42);
+
+      const evilInk = 255 - ((crispyBoy * 255) | 0);
+
+      screamJuice[pp] = evilInk;
+      screamJuice[pp + 1] = evilInk;
+      screamJuice[pp + 2] = evilInk;
+      screamJuice[pp + 3] = 255;
+    }
+  }
+
+  tinyWizard.putImageData(screamFrame, 0, 0);
+
+  snapCtx.fillStyle = 'white';
+  snapCtx.fillRect(0, 0, snapCanvas.width, snapCanvas.height);
+
+  snapCtx.drawImage(
+    tinyScream,
+    0,
+    0,
+    snapCanvas.width,
+    snapCanvas.height
+  );
+
+  const link = document.createElement('a');
+  link.download = 'fft_scream_' + klonk + '.png';
+  link.href = snapCanvas.toDataURL('image/png');
+  link.click();
+}
+
+const HOW_MANY_TIMES = 4;
+const klonkLabel     = document.getElementById('step');
+const srcLbl         = document.getElementById('src-lbl');
+
+function goRoundAndRound() {
+  if (wigglewiggle) {
+    for (let ss = 0; ss < HOW_MANY_TIMES; ss++) doTheWiggle();
+    klonkLabel.textContent = 't=' + klonk;
+  }
+  paintTheFace();
+  requestAnimationFrame(goRoundAndRound);
+}
+goRoundAndRound();
+
+document.getElementById('btn-run').onclick = function () {
+  wigglewiggle = !wigglewiggle;
+  this.textContent = wigglewiggle ? 'pause' : 'play';
+};
+
+document.getElementById('btn-rst').onclick = function () {
+  ooga.fill(0); booga.fill(0); unga.fill(0); bongo.fill(0);
+  balalala = [{ x: Math.floor(WAAH / 2), y: Math.floor(WAAH / 2) }];
+  srcLbl.textContent = '1 source';
+  klonk = 0;
+  previewLine = [];
+  lineStart = null;
+  fingerDown = false;
+};
+
+document.getElementById('btn-cap').onclick = snapThePicture;
+
+document.getElementById('btn-erase').onclick = function () {
+  oogaMode = (oogaMode === 'erase') ? 'wall' : 'erase';
+  this.classList.toggle('active', oogaMode === 'erase');
+  this.textContent = oogaMode === 'erase' ? 'draw' : 'eraser';
+  document.getElementById('hint').textContent =
+    oogaMode === 'erase' ? 'drag: erase walls' : 'drag: line · shift+click: source';
+  theBigBoard.style.cursor = oogaMode === 'erase' ? 'cell' : 'crosshair';
+};
+
+function whereDidYouClick(e) {
+  const rr = theBigBoard.getBoundingClientRect();
+  return {
+    i: Math.floor((e.clientX - rr.left) / rr.width  * WAAH),
+    j: Math.floor((e.clientY - rr.top)  / rr.height * WAAH)
+  };
+}
+
+function buildBrickBrick(ii, jj) {
+  if (ii < 1 || ii >= WAAH - 1 || jj < 1 || jj >= WAAH - 1) return;
+  bongo[jj * WAAH + ii] = 1;
+}
+
+function smashBrickBrick(ii, jj) {
+  if (ii < 1 || ii >= WAAH - 1 || jj < 1 || jj >= WAAH - 1) return;
+  bongo[jj * WAAH + ii] = 0;
+}
+
+function makeBigBoom(ii, jj) {
+  if (ii < SNORK || ii >= WAAH - SNORK || jj < SNORK || jj >= WAAH - SNORK) return;
+  balalala.push({ x: ii, y: jj });
+  srcLbl.textContent = balalala.length + ' sources';
+}
+
+theBigBoard.addEventListener('mousedown', e => {
+  const { i, j } = whereDidYouClick(e);
+  if (e.shiftKey) { makeBigBoom(i, j); return; }
+  fingerDown = true;
+  if (oogaMode === 'erase') {
+    smashBrickBrick(i, j);
+  } else {
+    lineStart = { i, j };
+    previewLine = [{ i, j }];
+  }
+});
+
+theBigBoard.addEventListener('mousemove', e => {
+  if (!fingerDown) return;
+  const { i, j } = whereDidYouClick(e);
+  if (oogaMode === 'erase') {
+    smashBrickBrick(i, j);
+    for (let dj = -1; dj <= 1; dj++)
+      for (let di = -1; di <= 1; di++)
+        smashBrickBrick(i + di, j + dj);
+  } else if (lineStart) {
+    previewLine = breshnyLine(lineStart.i, lineStart.j, i, j);
+  }
+});
+
+theBigBoard.addEventListener('mouseup', () => {
+  if (!fingerDown) return;
+  fingerDown = false;
+  if (oogaMode === 'wall' && previewLine.length > 0) {
+    for (const cc of previewLine) buildBrickBrick(cc.i, cc.j);
+    previewLine = [];
+    lineStart = null;
+  }
+});
+
+theBigBoard.addEventListener('mouseleave', () => {
+  if (fingerDown && oogaMode === 'wall' && previewLine.length > 0) {
+    for (const cc of previewLine) buildBrickBrick(cc.i, cc.j);
+    previewLine = [];
+    lineStart = null;
+  }
+  fingerDown = false;
+});
+
+theBigBoard.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const { i, j } = whereDidYouClick(e.touches[0]);
+  fingerDown = true;
+  if (oogaMode === 'erase') {
+    smashBrickBrick(i, j);
+  } else {
+    lineStart = { i, j };
+    previewLine = [{ i, j }];
+  }
+}, { passive: false });
+
+theBigBoard.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (!fingerDown) return;
+  const { i, j } = whereDidYouClick(e.touches[0]);
+  if (oogaMode === 'erase') {
+    smashBrickBrick(i, j);
+    for (let dj = -1; dj <= 1; dj++)
+      for (let di = -1; di <= 1; di++)
+        smashBrickBrick(i + di, j + dj);
+  } else if (lineStart) {
+    previewLine = breshnyLine(lineStart.i, lineStart.j, i, j);
+  }
+}, { passive: false });
+
+theBigBoard.addEventListener('touchend', () => {
+  if (oogaMode === 'wall' && previewLine.length > 0) {
+    for (const cc of previewLine) buildBrickBrick(cc.i, cc.j);
+    previewLine = [];
+    lineStart = null;
+  }
+  fingerDown = false;
+});
+</script>
+</body>
+</html>
